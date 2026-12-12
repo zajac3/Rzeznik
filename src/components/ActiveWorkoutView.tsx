@@ -1083,16 +1083,12 @@ export const ActiveWorkoutView: React.FC = () => {
       {/* 5. PODSUMOWANIE SESJI TRENINGOWEJ (Z LISTĄ NOWYCH REKORDÓW) */}
       {Boolean(dayData?.tasks && dayData.tasks.some((t) => t.sets && t.sets.length > 0)) && (
         <div className="rounded-none bg-gradient-to-b from-zinc-900 via-[#121215] to-zinc-950 p-4 sm:p-5 border-2 border-zinc-700/80 shadow-lg shadow-black/50 space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-center">
+          <div className="grid grid-cols-2 gap-2 text-center">
               <div className="bg-black/60 border border-zinc-800 p-2.5">
                 <span className="block text-[10px] text-zinc-400 uppercase font-bold">Łączna objętość</span>
                 <span className="text-base font-bold text-white font-sans">{dayData?.totalTonnage ?? 0} kg</span>
               </div>
               <div className="bg-black/60 border border-zinc-800 p-2.5">
-                <span className="block text-[10px] text-zinc-400 uppercase font-bold">Zrobione serie</span>
-                <span className="text-base font-bold text-white font-sans">{dayData?.totalSets ?? 0}</span>
-              </div>
-              <div className="bg-black/60 border border-zinc-800 p-2.5 col-span-2 sm:col-span-1">
                 <span className="block text-[10px] text-zinc-400 uppercase font-bold">Nowe PR</span>
                 <span className="text-base font-bold text-red-500 font-sans flex items-center justify-center gap-1">
                   <Flame className="h-4 w-4 fill-red-600 text-red-600 inline" />
