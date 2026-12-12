@@ -174,7 +174,7 @@ export const TrainingCyclesSection: React.FC<TrainingCyclesSectionProps> = ({
       {/* Nagłówek sekcji Cykle */}
       <div className="flex items-center justify-between px-1">
         <div>
-          <h3 className="text-lg sm:text-xl font-black text-white tracking-wider uppercase">
+          <h3 className="text-base sm:text-lg font-bold text-white tracking-wider uppercase whitespace-nowrap">
             Cykle treningowe
           </h3>
         </div>
@@ -186,7 +186,7 @@ export const TrainingCyclesSection: React.FC<TrainingCyclesSectionProps> = ({
           className="flex items-center gap-1.5 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold uppercase tracking-wider rounded-none px-3.5 sm:px-4 py-2 text-xs shadow-none cursor-pointer shrink-0 ml-2"
         >
           <span className="text-base font-bold leading-none">+</span>
-          <span>Dodaj cykl</span>
+          <span>Dodaj</span>
         </button>
       </div>
 
