@@ -547,7 +547,7 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
       <div className="space-y-3">
         <div className="flex items-center justify-between px-1">
           <div>
-            <h3 className="text-lg sm:text-xl font-black text-white tracking-wider uppercase">
+            <h3 className="text-base sm:text-lg font-bold text-white tracking-wider uppercase whitespace-nowrap">
               Szablony treningowe
             </h3>
           </div>
