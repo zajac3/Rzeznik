@@ -239,7 +239,7 @@ export const RecurringWorkoutModal: React.FC<RecurringWorkoutModalProps> = ({
         skipExistingPlanned,
       });
 
-      let msg = `Zaplanowano ${result.assignedCount} sesji cyklu (${routineName})!`;
+      let msg = `Zaplanowano ${result.assignedCount} sesji zestawu (${routineName})!`;
       if (result.skippedExistingCount > 0) {
         msg += ` Pominięto ${result.skippedExistingCount} dni z zaplanowanymi jednostkami.`;
       }
@@ -247,23 +247,23 @@ export const RecurringWorkoutModal: React.FC<RecurringWorkoutModalProps> = ({
       onSuccess?.(msg, parseISODate(startDateISO));
       onClose();
     } catch (err) {
-      console.error('Błąd planowania cyklu:', err);
-      setStatusFeedback('Wystąpił błąd podczas zapisywania cyklu w kalendarzu.');
+      console.error('Błąd planowania zestawu:', err);
+      setStatusFeedback('Wystąpił błąd podczas zapisywania zestawu w kalendarzu.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Usuwanie konkretnego cyklu z bazy
+  // Usuwanie konkretnego zestawu z bazy
   const handleDeleteSpecificCycle = async (cycle: RecurringCycle) => {
     if (!cycle.id) return;
     setDeletingCycleId(cycle.id);
     try {
       const res = await deleteRecurringCycle(cycle.id);
-      setStatusFeedback(`Usunięto cykl: "${cycle.routine_day_name}" (${res.removedSessionsCount} sesji wyczyszczonych).`);
+      setStatusFeedback(`Usunięto zestaw: "${cycle.routine_day_name}" (${res.removedSessionsCount} sesji wyczyszczonych).`);
     } catch (err) {
-      console.error('Błąd usuwania cyklu:', err);
-      setStatusFeedback('Wystąpił problem podczas usuwania cyklu.');
+      console.error('Błąd usuwania zestawu:', err);
+      setStatusFeedback('Wystąpił problem podczas usuwania zestawu.');
     } finally {
       setDeletingCycleId(null);
     }
@@ -304,10 +304,10 @@ export const RecurringWorkoutModal: React.FC<RecurringWorkoutModalProps> = ({
             </div>
             <div>
               <span className="text-[10px] font-bold text-red-500 uppercase tracking-widest block">
-                Harmonogram cykliczny
+                Harmonogram
               </span>
               <h3 className="text-sm font-bold text-zinc-100 tracking-wider uppercase">
-                Dodaj cykliczny trening
+                Zaplanuj treningi
               </h3>
             </div>
           </div>
@@ -344,7 +344,7 @@ export const RecurringWorkoutModal: React.FC<RecurringWorkoutModalProps> = ({
               Brak szablonów treningowych
             </p>
             <p className="text-xs text-zinc-400">
-              Aby zaplanować trening cyklicznie, najpierw utwórz szablon dnia (np. „Push A”) w sekcji „Szablony treningowe”.
+              Aby zaplanować treningi, najpierw utwórz szablon dnia (np. „Push A”) w sekcji „Szablony treningowe”.
             </p>
             <button
               type="button"
@@ -629,12 +629,12 @@ export const RecurringWorkoutModal: React.FC<RecurringWorkoutModalProps> = ({
                 <span>
                   {isSubmitting
                     ? 'Zapisywanie w kalendarzu...'
-                    : `ZAPLANUJ CYKL (${generatedDates.length} SESJI)`}
+                    : `ZAPLANUJ (${generatedDates.length} SESJI)`}
                 </span>
               </button>
             </div>
 
-            {/* 7. SEKCJA: AKTYWNE CYKLE TRENINGOWE (ZARZĄDZANIE I USUWANIE KONKRETNEGO CYKLU) */}
+            {/* 7. SEKCJA: AKTYWNE ZESTAWY TRENINGOWE */}
             <div className="pt-2 space-y-2.5">
               <div className="h-px w-full bg-gradient-to-r from-transparent via-zinc-700/75 to-transparent" />
               <div
@@ -643,7 +643,7 @@ export const RecurringWorkoutModal: React.FC<RecurringWorkoutModalProps> = ({
               >
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-bold text-zinc-200 uppercase tracking-wider group-hover:text-white">
-                    Aktywne cykle w kalendarzu
+                    Aktywne zestawy w kalendarzu
                   </span>
                   <span className="text-[10px] font-bold text-red-400">
                     ({activeCycles.length})
@@ -660,7 +660,7 @@ export const RecurringWorkoutModal: React.FC<RecurringWorkoutModalProps> = ({
                 <div className="divide-y divide-zinc-800/60 animate-in fade-in duration-100">
                   {activeCycles.length === 0 ? (
                     <div className="py-3 text-center text-xs text-zinc-500">
-                      Brak zarejestrowanych cykli w kalendarzu.
+                      Brak aktywnych zestawów w kalendarzu.
                     </div>
                   ) : (
                     activeCycles.map((cycle) => {
@@ -698,11 +698,11 @@ export const RecurringWorkoutModal: React.FC<RecurringWorkoutModalProps> = ({
                             disabled={isDeleting}
                             onClick={() => handleDeleteSpecificCycle(cycle)}
                             className="flex items-center gap-1.5 px-2 py-1 text-rose-400 hover:bg-red-950/60 hover:text-white text-xs font-bold uppercase tracking-wider cursor-pointer shrink-0 transition-colors"
-                            title="Usuń ten konkretny cykl z kalendarza"
+                            title="Usuń ten konkretny zestaw z kalendarza"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             <span className="text-[10px]">
-                              {isDeleting ? 'Usuwanie...' : 'Usuń cykl'}
+                              {isDeleting ? 'Usuwanie...' : 'Usuń zestaw'}
                             </span>
                           </button>
                         </div>

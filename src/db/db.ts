@@ -173,6 +173,39 @@ export interface MeasurementEntry {
   created_at?: string;
 }
 
+export interface TrainingCycleMeasurementSnapshot {
+  type_id?: number;
+  name: string;
+  unit: string;
+  value: number;
+}
+
+export interface TrainingCycleStrengthSnapshot {
+  exercise_id?: number;
+  exercise_name: string;
+  weight: number;
+  reps?: number;
+}
+
+export interface TrainingCycleSnapshot {
+  date: string; // YYYY-MM-DD
+  body_weight?: number;
+  measurements: TrainingCycleMeasurementSnapshot[];
+  strength_results: TrainingCycleStrengthSnapshot[];
+  recorded_at?: string;
+}
+
+export interface TrainingCycle {
+  id?: number;
+  name: string; // np. "Masa", "Redukcja", "Rekompozycja"
+  start_date: string; // YYYY-MM-DD
+  end_date: string; // YYYY-MM-DD
+  notes?: string;
+  start_data: TrainingCycleSnapshot;
+  end_data?: TrainingCycleSnapshot;
+  created_at: string;
+}
+
 export class PakomatDB extends Dexie {
   exercises!: Table<Exercise, number>;
   workoutDays!: Table<WorkoutDay, number>;
@@ -185,6 +218,7 @@ export class PakomatDB extends Dexie {
   recurringCycles!: Table<RecurringCycle, number>;
   measurementTypes!: Table<MeasurementType, number>;
   measurementEntries!: Table<MeasurementEntry, number>;
+  trainingCycles!: Table<TrainingCycle, number>;
 
   constructor() {
     super('PakomatDB');
@@ -214,6 +248,9 @@ export class PakomatDB extends Dexie {
     this.version(7).stores({
       measurementTypes: '++id, name, created_at',
       measurementEntries: '++id, type_id, date',
+    });
+    this.version(8).stores({
+      trainingCycles: '++id, name, start_date, end_date, created_at',
     });
   }
 }
@@ -1113,6 +1150,56 @@ export async function updateRoutineExerciseTargetSets(
   }
 }
 
+export async function reorderRoutineExercises(
+  routineDayId: number,
+  routineExerciseIdsInOrder: number[]
+): Promise<void> {
+  await db.transaction('rw', [db.routineExercises, db.workoutDays, db.plannedTasks], async () => {
+    const exerciseOrderMap = new Map<number, number>();
+
+    for (let i = 0; i < routineExerciseIdsInOrder.length; i++) {
+      const id = routineExerciseIdsInOrder[i];
+      await db.routineExercises.update(id, { sort_order: i });
+      const re = await db.routineExercises.get(id);
+      if (re && !exerciseOrderMap.has(re.exercise_id)) {
+        exerciseOrderMap.set(re.exercise_id, i);
+      }
+    }
+
+    // Synchronizacja kolejności ćwiczeń z otwartymi dniami treningowymi przypisanymi do tego szablonu
+    const openDays = await db.workoutDays
+      .where('routine_day_id')
+      .equals(routineDayId)
+      .filter((d) => d.status !== 'completed')
+      .toArray();
+
+    for (const day of openDays) {
+      if (!day.id) continue;
+      const tasks = await db.plannedTasks.where('day_id').equals(day.id).sortBy('sort_order');
+      if (tasks.length <= 1) continue;
+
+      const sortedTasks = [...tasks].sort((a, b) => {
+        const orderA =
+          !a.is_extra && exerciseOrderMap.has(a.exercise_id)
+            ? exerciseOrderMap.get(a.exercise_id)!
+            : 10000 + a.sort_order;
+        const orderB =
+          !b.is_extra && exerciseOrderMap.has(b.exercise_id)
+            ? exerciseOrderMap.get(b.exercise_id)!
+            : 10000 + b.sort_order;
+        return orderA - orderB;
+      });
+
+      for (let i = 0; i < sortedTasks.length; i++) {
+        const task = sortedTasks[i];
+        if (task.id && task.sort_order !== i) {
+          await db.plannedTasks.update(task.id, { sort_order: i });
+        }
+      }
+    }
+  });
+}
+
 // --- Workout Session / Day Execution Functions ---
 
 export async function getOrCreateWorkoutDay(
@@ -1748,6 +1835,48 @@ export async function deleteMeasurementEntry(id: number): Promise<void> {
   await db.measurementEntries.delete(id);
 }
 
+// --- Training Cycles (Masa / Redukcja / Rekompozycja) ---
+export async function createTrainingCycle(
+  data: Omit<TrainingCycle, 'id' | 'created_at'>
+): Promise<number> {
+  return await db.trainingCycles.add({
+    ...data,
+    name: data.name.trim(),
+    notes: data.notes?.trim() || undefined,
+    created_at: new Date().toISOString(),
+  });
+}
+
+export async function updateTrainingCycle(
+  id: number,
+  updates: Partial<Omit<TrainingCycle, 'id' | 'created_at'>>
+): Promise<void> {
+  const cleaned: Partial<Omit<TrainingCycle, 'id' | 'created_at'>> = { ...updates };
+  if (cleaned.name !== undefined) {
+    cleaned.name = cleaned.name.trim();
+  }
+  if (cleaned.notes !== undefined) {
+    cleaned.notes = cleaned.notes.trim() || undefined;
+  }
+  await db.trainingCycles.update(id, cleaned);
+}
+
+export async function saveTrainingCycleEndData(
+  id: number,
+  endData: TrainingCycleSnapshot
+): Promise<void> {
+  await db.trainingCycles.update(id, {
+    end_data: {
+      ...endData,
+      recorded_at: new Date().toISOString(),
+    },
+  });
+}
+
+export async function deleteTrainingCycle(id: number): Promise<void> {
+  await db.trainingCycles.delete(id);
+}
+
 // --- Backup & Restore (JSON) ---
 export interface PakomatBackupData {
   version: number;
@@ -1763,6 +1892,7 @@ export interface PakomatBackupData {
   manual1RMs?: Manual1RMEntry[];
   measurementTypes?: MeasurementType[];
   measurementEntries?: MeasurementEntry[];
+  trainingCycles?: TrainingCycle[];
 }
 
 export async function exportDatabaseToJson(): Promise<string> {
@@ -1776,9 +1906,10 @@ export async function exportDatabaseToJson(): Promise<string> {
   const manual1RMs = await db.manual1RMs.toArray();
   const measurementTypes = await db.measurementTypes.toArray();
   const measurementEntries = await db.measurementEntries.toArray();
+  const trainingCycles = await db.trainingCycles.toArray();
 
   const backup: PakomatBackupData = {
-    version: 5,
+    version: 6,
     exportedAt: new Date().toISOString(),
     appName: 'Pakomat',
     exercises,
@@ -1791,6 +1922,7 @@ export async function exportDatabaseToJson(): Promise<string> {
     manual1RMs,
     measurementTypes,
     measurementEntries,
+    trainingCycles,
   };
 
   return JSON.stringify(backup, null, 2);
@@ -1816,6 +1948,7 @@ export async function importDatabaseFromJson(jsonString: string, mode: 'replace'
   const manual1RMs = parsed.manual1RMs || [];
   const measurementTypes = parsed.measurementTypes || [];
   const measurementEntries = parsed.measurementEntries || [];
+  const trainingCycles = parsed.trainingCycles || [];
 
   if (mode === 'replace') {
     await db.transaction(
@@ -1831,6 +1964,7 @@ export async function importDatabaseFromJson(jsonString: string, mode: 'replace'
         db.manual1RMs,
         db.measurementTypes,
         db.measurementEntries,
+        db.trainingCycles,
       ],
       async () => {
         await db.loggedSets.clear();
@@ -1843,6 +1977,7 @@ export async function importDatabaseFromJson(jsonString: string, mode: 'replace'
         await db.manual1RMs.clear();
         await db.measurementEntries.clear();
         await db.measurementTypes.clear();
+        await db.trainingCycles.clear();
 
         await db.exercises.bulkAdd(parsed.exercises);
         await db.workoutDays.bulkAdd(parsed.workoutDays);
@@ -1866,6 +2001,9 @@ export async function importDatabaseFromJson(jsonString: string, mode: 'replace'
         if (measurementEntries.length > 0) {
           await db.measurementEntries.bulkAdd(measurementEntries);
         }
+        if (trainingCycles.length > 0) {
+          await db.trainingCycles.bulkAdd(trainingCycles);
+        }
       }
     );
   } else {
@@ -1883,6 +2021,7 @@ export async function importDatabaseFromJson(jsonString: string, mode: 'replace'
         db.manual1RMs,
         db.measurementTypes,
         db.measurementEntries,
+        db.trainingCycles,
       ],
       async () => {
         for (const ex of parsed.exercises) {
@@ -1949,6 +2088,27 @@ export async function importDatabaseFromJson(jsonString: string, mode: 'replace'
             });
           }
         }
+        for (const tc of trainingCycles) {
+          const exists = await db.trainingCycles
+            .filter(
+              (c) =>
+                c.name.trim().toLowerCase() === tc.name.trim().toLowerCase() &&
+                c.start_date === tc.start_date &&
+                c.end_date === tc.end_date
+            )
+            .first();
+          if (!exists) {
+            await db.trainingCycles.add({
+              name: tc.name,
+              start_date: tc.start_date,
+              end_date: tc.end_date,
+              notes: tc.notes,
+              start_data: tc.start_data,
+              end_data: tc.end_data,
+              created_at: tc.created_at || new Date().toISOString(),
+            });
+          }
+        }
       }
     );
   }
@@ -1976,6 +2136,7 @@ export async function clearAllUserData(): Promise<void> {
       db.recurringCycles,
       db.measurementTypes,
       db.measurementEntries,
+      db.trainingCycles,
     ],
     async () => {
       await db.loggedSets.clear();
@@ -1987,6 +2148,7 @@ export async function clearAllUserData(): Promise<void> {
       await db.recurringCycles.clear();
       await db.measurementEntries.clear();
       await db.measurementTypes.clear();
+      await db.trainingCycles.clear();
     }
   );
 }

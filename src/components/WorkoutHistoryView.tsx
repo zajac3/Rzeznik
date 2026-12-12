@@ -12,6 +12,7 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowLeftRight,
+  Flag,
 } from 'lucide-react';
 import {
   db,
@@ -22,6 +23,7 @@ import {
   getWorkoutTrend,
   type ExerciseHistoricalPR,
   type RoutineDay,
+  type TrainingCycle,
 } from '../db/db';
 import { getCategoryIconElement } from '../utils/categoryIcons';
 import { formatPolishFriendlyDate } from '../utils/dateUtils';
@@ -77,6 +79,10 @@ export const WorkoutHistoryView: React.FC = () => {
 
   const routineDays: RoutineDay[] = useLiveQuery(async () => {
     return await db.routineDays.toArray();
+  }, []) ?? [];
+
+  const trainingCycles: TrainingCycle[] = useLiveQuery(async () => {
+    return await db.trainingCycles.toArray();
   }, []) ?? [];
 
   const sessions = useLiveQuery(async () => {
@@ -479,6 +485,9 @@ export const WorkoutHistoryView: React.FC = () => {
           {filteredAndSortedSessions.map((session) => {
             const isExpanded = expandedIds.has(session.id);
             const friendlyDayName = formatPolishFriendlyDate(session.date).split(',')[0];
+            const sessionCycles = trainingCycles.filter(
+              (tc) => tc.start_date <= session.date && session.date <= tc.end_date
+            );
 
             return (
               <div
@@ -579,6 +588,24 @@ export const WorkoutHistoryView: React.FC = () => {
                 {isExpanded && (
                   <div className="px-4 sm:px-5 pb-4 sm:pb-5 space-y-3.5 animate-in fade-in duration-150">
                     <div className="h-px w-full bg-gradient-to-r from-transparent via-zinc-700/75 to-transparent" />
+                    {sessionCycles.length > 0 && (
+                      <div className="bg-black/60 border border-zinc-800 px-3 py-2 flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                          <Flag className="h-3 w-3 text-red-500 shrink-0" />
+                          <span>Część cyklu:</span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {sessionCycles.map((tc) => (
+                            <span
+                              key={tc.id}
+                              className="px-2 py-0.5 bg-red-950/70 border border-red-700/80 text-[11px] font-bold text-red-200 uppercase tracking-wider"
+                            >
+                              {tc.name}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     <div>
                       {session.tasks.map((task, taskIdx) => (
                         <React.Fragment key={task.id}>

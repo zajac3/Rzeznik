@@ -8,6 +8,8 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
+  ReferenceLine,
+  ReferenceArea,
 } from 'recharts';
 import {
   ChevronDown,
@@ -39,10 +41,137 @@ import {
   type Exercise,
   type MeasurementType,
   type MeasurementEntry,
+  type TrainingCycle,
 } from '../db/db';
-import { getTodayISO } from '../utils/dateUtils';
+import { getTodayISO, parseISODate } from '../utils/dateUtils';
 import { WorkoutHistoryView } from './WorkoutHistoryView';
 import { CategoryIcon } from '../utils/categoryIcons';
+
+interface ChartCycleInfo {
+  id?: number;
+  name: string;
+  isStart: boolean;
+  isEnd: boolean;
+}
+
+function getPointCycles(dateISO: string, cycles: TrainingCycle[]): ChartCycleInfo[] {
+  return cycles
+    .filter((tc) => tc.start_date <= dateISO && dateISO <= tc.end_date)
+    .map((tc) => ({
+      id: tc.id,
+      name: tc.name,
+      isStart: tc.start_date === dateISO,
+      isEnd: tc.end_date === dateISO,
+    }));
+}
+
+function formatTsShortDate(ts: number | string): string {
+  const d = new Date(Number(ts));
+  if (isNaN(d.getTime())) return String(ts);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}.${mm}`;
+}
+
+function renderCycleChartOverlays(
+  chartData: Array<{ date: string; ts: number }>,
+  cycles: TrainingCycle[]
+): React.ReactNode[] {
+  if (chartData.length === 0 || cycles.length === 0) return [];
+  const minDate = chartData[0].date;
+  const maxDate = chartData[chartData.length - 1].date;
+  const minTs = chartData[0].ts;
+  const maxTs = chartData[chartData.length - 1].ts;
+  const effectiveMinTs = minTs === maxTs ? minTs - 86400000 : minTs;
+  const effectiveMaxTs = minTs === maxTs ? maxTs + 86400000 : maxTs;
+  const span = Math.max(1, effectiveMaxTs - effectiveMinTs);
+
+  const sortedCycles = [...cycles].sort((a, b) => a.start_date.localeCompare(b.start_date));
+  const visibleCycles = sortedCycles.filter(
+    (tc) => tc.end_date >= minDate && tc.start_date <= maxDate
+  );
+  if (visibleCycles.length === 0) return [];
+
+  const startDatesInRange = new Set(
+    visibleCycles
+      .filter((tc) => tc.start_date >= minDate && tc.start_date <= maxDate)
+      .map((tc) => tc.start_date)
+  );
+
+  const areas: React.ReactNode[] = [];
+  const endLines: React.ReactNode[] = [];
+  const startLines: React.ReactNode[] = [];
+  const placedEndDates = new Set<string>();
+  const placedStartLabelTs: number[] = [];
+
+  visibleCycles.forEach((tc, idx) => {
+    const cycleSig = `${tc.id ?? tc.name}-${tc.name}-${tc.start_date}-${tc.end_date}`;
+    const startTs = parseISODate(tc.start_date).getTime();
+    const endTs = parseISODate(tc.end_date).getTime();
+    const areaStart = Math.max(startTs, effectiveMinTs);
+    const areaEnd = Math.min(endTs, effectiveMaxTs);
+
+    if (areaEnd > areaStart) {
+      areas.push(
+        <ReferenceArea
+          key={`cycle-area-${cycleSig}`}
+          x1={areaStart}
+          x2={areaEnd}
+          fill={idx % 2 === 0 ? '#ef4444' : '#a1a1aa'}
+          fillOpacity={0.025}
+          ifOverflow="hidden"
+        />
+      );
+    }
+
+    const endInRange = tc.end_date >= minDate && tc.end_date <= maxDate;
+    if (endInRange && !startDatesInRange.has(tc.end_date) && !placedEndDates.has(tc.end_date)) {
+      placedEndDates.add(tc.end_date);
+      endLines.push(
+        <ReferenceLine
+          key={`cycle-end-${cycleSig}`}
+          x={endTs}
+          stroke="#10b981"
+          strokeOpacity={0.4}
+          strokeWidth={1}
+          strokeDasharray="2 4"
+          ifOverflow="extendDomain"
+        />
+      );
+    }
+
+    const startInRange = tc.start_date >= minDate && tc.start_date <= maxDate;
+    if (startInRange) {
+      const nearRightEdge = startTs > effectiveMaxTs - span * 0.22;
+      const closeCount = placedStartLabelTs.filter(
+        (prevTs) => Math.abs(startTs - prevTs) < span * 0.22
+      ).length;
+      placedStartLabelTs.push(startTs);
+
+      startLines.push(
+        <ReferenceLine
+          key={`cycle-start-${cycleSig}`}
+          x={startTs}
+          stroke="#ef4444"
+          strokeOpacity={0.4}
+          strokeWidth={1}
+          strokeDasharray="2 4"
+          ifOverflow="extendDomain"
+          label={{
+            value: tc.name.toUpperCase(),
+            position: nearRightEdge ? 'insideTopLeft' : 'insideTopRight',
+            fill: 'rgba(248, 113, 113, 0.65)',
+            fontSize: 8,
+            fontWeight: 600,
+            dy: closeCount * 11,
+          }}
+        />
+      );
+    }
+  });
+
+  return [...areas, ...endLines, ...startLines];
+}
 
 const getSetsWord = (count: number) => {
   if (count === 1) return 'seria';
@@ -126,6 +255,18 @@ export const StatsView: React.FC = () => {
   const measurementEntries: MeasurementEntry[] = useLiveQuery(async () => {
     return await db.measurementEntries.orderBy('date').toArray();
   }, []) ?? [];
+
+  const trainingCycles: TrainingCycle[] = useLiveQuery(async () => {
+    return await db.trainingCycles.toArray();
+  }, []) ?? [];
+
+  const cyclesKey = useMemo(
+    () =>
+      trainingCycles
+        .map((c) => `${c.id ?? ''}:${c.name}:${c.start_date}:${c.end_date}`)
+        .join('|'),
+    [trainingCycles]
+  );
 
   const workoutData = useLiveQuery(async () => {
     const days = await db.workoutDays.toArray();
@@ -286,13 +427,15 @@ export const StatsView: React.FC = () => {
 
       return {
         date,
+        ts: parseISODate(date).getTime(),
         shortDate,
         oneRepMax: item.oneRepMax,
         source: item.source,
         details: item.details,
+        cycles: getPointCycles(date, trainingCycles),
       };
     });
-  }, [effectiveMaxExerciseId, workoutData, manual1RMs]);
+  }, [effectiveMaxExerciseId, workoutData, manual1RMs, trainingCycles]);
 
   // Lista podsumowania rekordów 1RM dla wszystkich ćwiczeń wielostawowych
   const maxesSummaryList = useMemo(() => {
@@ -464,15 +607,27 @@ export const StatsView: React.FC = () => {
 
       return {
         date,
+        ts: parseISODate(date).getTime(),
         shortDate: formattedDate,
         volume: avgVolume,
         avgWeight,
         avgReps,
         setsCount: item.setsCount,
         estimated1RM: item.max1RM,
+        cycles: getPointCycles(date, trainingCycles),
       };
     });
-  }, [workoutData, currentExerciseId]);
+  }, [workoutData, currentExerciseId, trainingCycles]);
+
+  const weightChartData = useMemo(() => {
+    return bodyWeights.map((w) => ({
+      date: w.date,
+      ts: parseISODate(w.date).getTime(),
+      fullDate: w.date,
+      weight: w.weight,
+      cycles: getPointCycles(w.date, trainingCycles),
+    }));
+  }, [bodyWeights, trainingCycles]);
 
   const activeMeasurementType = useMemo(() => {
     if (measurementTypes.length === 0) return null;
@@ -487,6 +642,18 @@ export const StatsView: React.FC = () => {
     if (!activeMeasurementType?.id) return [];
     return measurementEntries.filter((e) => e.type_id === activeMeasurementType.id);
   }, [measurementEntries, activeMeasurementType?.id]);
+
+  const measurementChartData = useMemo(() => {
+    if (!activeMeasurementType) return [];
+    return activeMeasurementEntries.map((m) => ({
+      date: m.date,
+      ts: parseISODate(m.date).getTime(),
+      fullDate: m.date,
+      value: m.value,
+      unit: activeMeasurementType.unit,
+      cycles: getPointCycles(m.date, trainingCycles),
+    }));
+  }, [activeMeasurementEntries, activeMeasurementType, trainingCycles]);
 
   const handleSelectMeasurementType = (typeId: number) => {
     setSelectedMeasurementTypeId(typeId);
@@ -718,14 +885,30 @@ export const StatsView: React.FC = () => {
                 <div className="w-full h-64 -ml-2 select-none outline-none focus:outline-none">
                   <ResponsiveContainer width="100%" height="100%" className="outline-none focus:outline-none select-none">
                     <LineChart
+                      key={`exercise-chart-${currentExerciseId}-${cyclesKey}`}
                       data={exerciseChartData}
                       margin={{ top: 15, right: 15, left: -10, bottom: 5 }}
                       style={{ outline: 'none' }}
                       tabIndex={-1}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                      {renderCycleChartOverlays(exerciseChartData, trainingCycles)}
                       <XAxis
-                        dataKey="shortDate"
+                        type="number"
+                        dataKey="ts"
+                        scale="time"
+                        domain={
+                          exerciseChartData.length === 1
+                            ? [exerciseChartData[0].ts - 86400000, exerciseChartData[0].ts + 86400000]
+                            : ['dataMin', 'dataMax']
+                        }
+                        padding={{ left: 16, right: 16 }}
+                        ticks={
+                          exerciseChartData.length <= 7
+                            ? exerciseChartData.map((d) => d.ts)
+                            : undefined
+                        }
+                        tickFormatter={formatTsShortDate}
                         tick={{ fontSize: 11, fill: '#a1a1aa' }}
                         stroke="#52525b"
                         tickLine={false}
@@ -832,18 +1015,26 @@ export const StatsView: React.FC = () => {
                 <div className="w-full h-52 -ml-2 select-none outline-none focus:outline-none">
                   <ResponsiveContainer width="100%" height="100%" className="outline-none focus:outline-none select-none">
                     <LineChart
-                      data={bodyWeights.map((w) => ({
-                        date: w.date.slice(5),
-                        fullDate: w.date,
-                        weight: w.weight,
-                      }))}
-                      margin={{ top: 10, right: 15, left: -10, bottom: 0 }}
+                      key={`weight-chart-${cyclesKey}`}
+                      data={weightChartData}
+                      margin={{ top: 15, right: 15, left: -10, bottom: 0 }}
                       style={{ outline: 'none' }}
                       tabIndex={-1}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                      {renderCycleChartOverlays(weightChartData, trainingCycles)}
                       <XAxis
-                        dataKey="date"
+                        type="number"
+                        dataKey="ts"
+                        scale="time"
+                        domain={['dataMin', 'dataMax']}
+                        padding={{ left: 16, right: 16 }}
+                        ticks={
+                          weightChartData.length <= 7
+                            ? weightChartData.map((d) => d.ts)
+                            : undefined
+                        }
+                        tickFormatter={formatTsShortDate}
                         tick={{ fontSize: 11, fill: '#a1a1aa' }}
                         stroke="#3f3f46"
                         tickLine={false}
@@ -1163,19 +1354,26 @@ export const StatsView: React.FC = () => {
                         <div className="w-full h-52 -ml-2 select-none outline-none focus:outline-none">
                           <ResponsiveContainer width="100%" height="100%" className="outline-none focus:outline-none select-none">
                             <LineChart
-                              data={activeMeasurementEntries.map((m) => ({
-                                date: m.date.slice(5),
-                                fullDate: m.date,
-                                value: m.value,
-                                unit: activeMeasurementType.unit,
-                              }))}
-                              margin={{ top: 10, right: 15, left: -10, bottom: 0 }}
+                              key={`measurement-chart-${activeMeasurementType.id}-${cyclesKey}`}
+                              data={measurementChartData}
+                              margin={{ top: 15, right: 15, left: -10, bottom: 0 }}
                               style={{ outline: 'none' }}
                               tabIndex={-1}
                             >
                               <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                              {renderCycleChartOverlays(measurementChartData, trainingCycles)}
                               <XAxis
-                                dataKey="date"
+                                type="number"
+                                dataKey="ts"
+                                scale="time"
+                                domain={['dataMin', 'dataMax']}
+                                padding={{ left: 16, right: 16 }}
+                                ticks={
+                                  measurementChartData.length <= 7
+                                    ? measurementChartData.map((d) => d.ts)
+                                    : undefined
+                                }
+                                tickFormatter={formatTsShortDate}
                                 tick={{ fontSize: 11, fill: '#a1a1aa' }}
                                 stroke="#3f3f46"
                                 tickLine={false}
@@ -1457,12 +1655,31 @@ export const StatsView: React.FC = () => {
                 <div className="w-full h-60 -ml-2">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart
+                      key={`max-chart-${effectiveMaxExerciseId}-${cyclesKey}`}
                       data={maxProgressionChartData}
                       margin={{ top: 15, right: 15, left: -10, bottom: 5 }}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                      {renderCycleChartOverlays(maxProgressionChartData, trainingCycles)}
                       <XAxis
-                        dataKey="shortDate"
+                        type="number"
+                        dataKey="ts"
+                        scale="time"
+                        domain={
+                          maxProgressionChartData.length === 1
+                            ? [
+                                maxProgressionChartData[0].ts - 86400000,
+                                maxProgressionChartData[0].ts + 86400000,
+                              ]
+                            : ['dataMin', 'dataMax']
+                        }
+                        padding={{ left: 16, right: 16 }}
+                        ticks={
+                          maxProgressionChartData.length <= 7
+                            ? maxProgressionChartData.map((d) => d.ts)
+                            : undefined
+                        }
+                        tickFormatter={formatTsShortDate}
                         tick={{ fontSize: 11, fill: '#a1a1aa' }}
                         stroke="#3f3f46"
                         tickLine={false}
@@ -2116,6 +2333,37 @@ export const StatsView: React.FC = () => {
   );
 };
 
+function TooltipCycleBadges({ cycles }: { cycles?: ChartCycleInfo[] }) {
+  if (!cycles || cycles.length === 0) return null;
+  return (
+    <div className="mt-1.5 pt-1.5 border-t border-zinc-800 space-y-0.5">
+      {cycles.map((c, idx) => (
+        <div
+          key={c.id ?? idx}
+          className="text-[11px] font-semibold text-zinc-300 flex items-center gap-1.5"
+        >
+          <span
+            className={`h-1.5 w-1.5 shrink-0 ${
+              c.isEnd && !c.isStart ? 'bg-emerald-500' : 'bg-red-500'
+            }`}
+          />
+          <span>
+            W trakcie cyklu:{' '}
+            <strong className="text-white uppercase">{c.name}</strong>
+            {c.isStart && c.isEnd ? (
+              <span className="text-zinc-400 ml-1">(Start/Koniec)</span>
+            ) : c.isStart ? (
+              <span className="text-red-400 ml-1">(Start)</span>
+            ) : c.isEnd ? (
+              <span className="text-emerald-400 ml-1">(Koniec)</span>
+            ) : null}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // Custom Tooltip dla wykresu ćwiczeń w Dark Mode
 function CustomChartTooltip({ active, payload }: any) {
   if (active && payload && payload.length) {
@@ -2131,6 +2379,7 @@ function CustomChartTooltip({ active, payload }: any) {
             {data.setsCount} {getSetsWord(data.setsCount)} · śr. {data.avgWeight} kg × {data.avgReps}
           </div>
         )}
+        <TooltipCycleBadges cycles={data.cycles} />
       </div>
     );
   }
@@ -2155,6 +2404,7 @@ function CustomMaxTooltip({ active, payload }: any) {
             {data.details}
           </div>
         )}
+        <TooltipCycleBadges cycles={data.cycles} />
       </div>
     );
   }
@@ -2169,6 +2419,7 @@ function CustomWeightTooltip({ active, payload }: any) {
       <div className="rounded-none bg-black p-2.5 border-2 border-zinc-700 text-xs shadow-2xl">
         <div className="text-zinc-400 text-[11px]">{data.fullDate}</div>
         <div className="font-bold text-red-500 mt-0.5">{data.weight} kg</div>
+        <TooltipCycleBadges cycles={data.cycles} />
       </div>
     );
   }
@@ -2185,6 +2436,7 @@ function CustomMeasurementTooltip({ active, payload }: any) {
         <div className="font-bold text-red-500 mt-0.5 tabular-nums">
           {data.value} {data.unit}
         </div>
+        <TooltipCycleBadges cycles={data.cycles} />
       </div>
     );
   }

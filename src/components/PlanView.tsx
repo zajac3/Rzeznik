@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Trash2,
@@ -19,9 +19,11 @@ import {
   addExerciseToRoutineDay,
   removeExerciseFromRoutineDay,
   updateRoutineExerciseTargetSets,
+  reorderRoutineExercises,
   assignRoutineDayToDate,
   unassignRoutineDayFromDate,
-  type RoutineDay,
+  type RoutineExercise,
+  type TrainingCycle,
 } from '../db/db';
 import {
   getMonthCalendarCells,
@@ -32,6 +34,10 @@ import {
 } from '../utils/dateUtils';
 import { AddExerciseModal } from './AddExerciseModal';
 import { RecurringWorkoutModal } from './RecurringWorkoutModal';
+import {
+  TrainingCyclesSection,
+  formatCalendarCycleLabel,
+} from './TrainingCyclesSection';
 import { CategoryIcon } from '../utils/categoryIcons';
 
 function formatCalendarRoutineLabel(name?: string): string {
@@ -101,6 +107,26 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
   const [recurringModalInitialDate, setRecurringModalInitialDate] = useState<string | null>(null);
   const [recurringModalInitialRoutineId, setRecurringModalInitialRoutineId] = useState<number | null>(null);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
+  const [openEndModalCycleId, setOpenEndModalCycleId] = useState<number | null>(null);
+
+  // Stany przeciągania / zmiany kolejności ćwiczeń w szablonach (Desktop + Touch)
+  const [dragState, setDragState] = useState<{
+    dayId: number;
+    draggedIndex: number;
+    dragOverIndex: number | null;
+  } | null>(null);
+  const touchDragRef = useRef<{
+    dayId: number;
+    startIndex: number;
+    currentOverIndex: number;
+    startX: number;
+    startY: number;
+    isDragging: boolean;
+  } | null>(null);
+  const [activeQuickMove, setActiveQuickMove] = useState<{
+    dayId: number;
+    index: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!selectedCalendarDateISO) return;
@@ -113,7 +139,28 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [selectedCalendarDateISO]);
 
+  useEffect(() => {
+    if (!activeQuickMove) return;
+    const handleDocumentClick = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-routine-quick-move-menu="true"]')) return;
+      if (
+        target?.closest(
+          `[data-routine-quick-move-wrapper="${activeQuickMove.dayId}-${activeQuickMove.index}"]`
+        )
+      ) {
+        return;
+      }
+      setActiveQuickMove(null);
+    };
+    document.addEventListener('pointerdown', handleDocumentClick);
+    return () => {
+      document.removeEventListener('pointerdown', handleDocumentClick);
+    };
+  }, [activeQuickMove]);
+
   const toggleDayCollapse = (dayId: number) => {
+    setActiveQuickMove((prev) => (prev?.dayId === dayId ? null : prev));
     setExpandedDayIds((prev) => {
       const next = new Set(prev);
       if (next.has(dayId)) {
@@ -123,6 +170,114 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
       }
       return next;
     });
+  };
+
+  const handleReorderTemplateExercises = async (
+    dayId: number,
+    dayExercisesList: RoutineExercise[],
+    fromIndex: number,
+    toIndex: number
+  ) => {
+    if (fromIndex === toIndex) return;
+    if (
+      fromIndex < 0 ||
+      fromIndex >= dayExercisesList.length ||
+      toIndex < 0 ||
+      toIndex >= dayExercisesList.length
+    ) {
+      return;
+    }
+
+    const next = [...dayExercisesList];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+
+    const orderedIds = next
+      .map((item) => item.id)
+      .filter((id): id is number => id !== undefined);
+    await reorderRoutineExercises(dayId, orderedIds);
+  };
+
+  const handleExerciseTouchStart = (e: React.TouchEvent, dayId: number, index: number) => {
+    if (e.touches.length === 0) return;
+    const touch = e.touches[0];
+    setActiveQuickMove(null);
+    touchDragRef.current = {
+      dayId,
+      startIndex: index,
+      currentOverIndex: index,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      isDragging: false,
+    };
+  };
+
+  const handleExerciseTouchMove = (e: React.TouchEvent) => {
+    const current = touchDragRef.current;
+    if (!current || e.touches.length === 0) return;
+    const touch = e.touches[0];
+    const deltaY = Math.abs(touch.clientY - current.startY);
+
+    if (deltaY > 6 || current.isDragging) {
+      if (!current.isDragging) {
+        current.isDragging = true;
+        setDragState({
+          dayId: current.dayId,
+          draggedIndex: current.startIndex,
+          dragOverIndex: current.startIndex,
+        });
+        if (typeof navigator !== 'undefined' && navigator.vibrate) {
+          try {
+            navigator.vibrate(20);
+          } catch {}
+        }
+      }
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+
+      const element = document.elementFromPoint(touch.clientX, touch.clientY);
+      const rowEl = element?.closest('[data-routine-exercise-index]');
+      if (rowEl) {
+        const rawDayId = rowEl.getAttribute('data-routine-exercise-day');
+        const rawIdx = rowEl.getAttribute('data-routine-exercise-index');
+        if (rawDayId !== null && rawIdx !== null) {
+          const targetDayId = parseInt(rawDayId, 10);
+          const targetIdx = parseInt(rawIdx, 10);
+          if (
+            targetDayId === current.dayId &&
+            !isNaN(targetIdx) &&
+            targetIdx !== current.currentOverIndex
+          ) {
+            current.currentOverIndex = targetIdx;
+            setDragState({
+              dayId: current.dayId,
+              draggedIndex: current.startIndex,
+              dragOverIndex: targetIdx,
+            });
+          }
+        }
+      }
+    }
+  };
+
+  const handleExerciseTouchEnd = (dayId: number, dayExercisesList: RoutineExercise[]) => {
+    const current = touchDragRef.current;
+    if (
+      current &&
+      current.dayId === dayId &&
+      current.isDragging &&
+      current.startIndex !== current.currentOverIndex
+    ) {
+      handleReorderTemplateExercises(
+        dayId,
+        dayExercisesList,
+        current.startIndex,
+        current.currentOverIndex
+      );
+    }
+    touchDragRef.current = null;
+    setDragState(null);
   };
 
   // Live queries
@@ -142,8 +297,24 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
     return await db.workoutDays.toArray();
   }, []) ?? [];
 
+  const trainingCycles = useLiveQuery(async () => {
+    return await db.trainingCycles.orderBy('start_date').reverse().toArray();
+  }, []) ?? [];
+
   const exerciseMap = new Map(exercises.map((e) => [e.id, e]));
   const workoutDayMap = new Map(workoutDays.map((d) => [d.date, d]));
+
+  const cycleStartsByDate = new Map<string, TrainingCycle[]>();
+  const cycleEndsByDate = new Map<string, TrainingCycle[]>();
+  for (const tc of trainingCycles) {
+    const starts = cycleStartsByDate.get(tc.start_date) || [];
+    starts.push(tc);
+    cycleStartsByDate.set(tc.start_date, starts);
+
+    const ends = cycleEndsByDate.get(tc.end_date) || [];
+    ends.push(tc);
+    cycleEndsByDate.set(tc.end_date, ends);
+  }
 
   // Month navigation
   const currentYear = calendarDate.getFullYear();
@@ -257,11 +428,11 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
                 setRecurringModalInitialRoutineId(null);
                 setIsRecurringModalOpen(true);
               }}
-              className="h-7 px-2 sm:px-2.5 flex items-center gap-1 rounded-none border border-red-800/80 bg-gradient-to-r from-red-950/80 to-black text-xs font-bold text-red-400 hover:text-white hover:border-red-600 transition-colors cursor-pointer uppercase tracking-wider outline-none focus:outline-none select-none"
-              title="Zaplanuj cykliczne treningi (np. w każdy Pn i Czw lub co 4 dni)"
+              className="h-7 w-7 flex items-center justify-center rounded-none border border-red-800/80 bg-gradient-to-r from-red-950/80 to-black text-red-400 hover:text-white hover:border-red-600 transition-colors cursor-pointer outline-none focus:outline-none select-none"
+              title="Zaplanuj treningi"
+              aria-label="Zaplanuj treningi"
             >
               <Repeat className="h-3.5 w-3.5 text-red-500" />
-              <span>Cykl</span>
             </button>
             <button
               type="button"
@@ -304,6 +475,8 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
             const dayRecord = workoutDayMap.get(cell.dateISO);
             const hasAssigned = Boolean(dayRecord?.routine_day_name);
             const isSelected = selectedCalendarDateISO === cell.dateISO;
+            const startCycles = cycleStartsByDate.get(cell.dateISO) || [];
+            const endCycles = cycleEndsByDate.get(cell.dateISO) || [];
 
             return (
               <button
@@ -343,6 +516,27 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
                     {formatCalendarRoutineLabel(dayRecord?.routine_day_name)}
                   </span>
                 )}
+
+                {/* Osobne plakietki startu i końca cyklu */}
+                {startCycles.map((tc) => (
+                  <span
+                    key={`start-${tc.id}`}
+                    className="mt-1 w-full rounded-none bg-red-950/90 border border-red-500/90 px-0.5 py-0.5 text-[9px] sm:text-[10px] font-bold text-red-300 text-center uppercase tracking-normal leading-tight whitespace-nowrap overflow-hidden"
+                    title={`Początek cyklu: ${tc.name}`}
+                  >
+                    {formatCalendarCycleLabel(tc.name)}
+                  </span>
+                ))}
+
+                {endCycles.map((tc) => (
+                  <span
+                    key={`end-${tc.id}`}
+                    className="mt-1 w-full rounded-none bg-emerald-950/90 border border-emerald-500/80 px-0.5 py-0.5 text-[9px] sm:text-[10px] font-bold text-emerald-300 text-center uppercase tracking-normal leading-tight whitespace-nowrap overflow-hidden"
+                    title={`Koniec cyklu: ${tc.name}`}
+                  >
+                    {formatCalendarCycleLabel(tc.name)}
+                  </span>
+                ))}
               </button>
             );
           })}
@@ -425,9 +619,6 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
           <div className="rounded-none bg-gradient-to-b from-zinc-900 to-zinc-950 p-6 text-center border-2 border-zinc-800 shadow-none">
             <p className="text-sm font-semibold text-zinc-300">
               Brak zdefiniowanych dni treningowych
-            </p>
-            <p className="mt-1 text-xs text-zinc-400">
-              Kliknij przycisk „Dodaj” powyżej, aby utworzyć szablon.
             </p>
           </div>
         ) : (
@@ -523,9 +714,6 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
 
                       {/* Prawa strona nagłówka jak w zakładce Trening */}
                       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                        <span className="text-[11px] text-zinc-400 font-bold bg-black/75 border border-zinc-800 px-2 py-0.5 tabular-nums">
-                          {dayExercises.length} ĆW.
-                        </span>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -535,11 +723,11 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
                             setRecurringModalInitialRoutineId(day.id!);
                             setIsRecurringModalOpen(true);
                           }}
-                          className="flex items-center gap-1 rounded-none border border-zinc-800 bg-black px-2 py-1 text-xs text-red-400 hover:border-red-700 hover:text-white cursor-pointer"
-                          title={`Zaplanuj cyklicznie ${day.name} w kalendarzu`}
+                          className="flex items-center justify-center rounded-none border border-zinc-800 bg-black px-2 py-1 text-xs text-red-400 hover:border-red-700 hover:text-white cursor-pointer"
+                          title={`Zaplanuj ${day.name} w kalendarzu`}
+                          aria-label={`Zaplanuj ${day.name}`}
                         >
-                          <Repeat className="h-3 w-3 text-red-500" />
-                          <span className="text-[11px] font-bold uppercase tracking-wider hidden sm:inline">Cykl</span>
+                          <Repeat className="h-3.5 w-3.5 text-red-500" />
                         </button>
                         <button
                           type="button"
@@ -647,16 +835,256 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
                       <div className="relative">
                         {dayExercises.map((re, idx) => {
                           const ex = exerciseMap.get(re.exercise_id);
+                          const isDraggingThis =
+                            dragState !== null &&
+                            dragState.dayId === day.id &&
+                            dragState.draggedIndex === idx;
+                          const isDragOverThis =
+                            dragState !== null &&
+                            dragState.dayId === day.id &&
+                            dragState.dragOverIndex === idx;
+                          const isQuickMoveOpen =
+                            activeQuickMove !== null &&
+                            activeQuickMove.dayId === day.id &&
+                            activeQuickMove.index === idx;
+                          const canReorder = dayExercises.length > 1;
+                          const openMenuUpwards =
+                            dayExercises.length >= 2 && idx === dayExercises.length - 1;
+
                           return (
                             <React.Fragment key={re.id}>
                               {idx > 0 && (
                                 <div className="h-px w-full bg-gradient-to-r from-transparent via-zinc-800/90 to-transparent" />
                               )}
-                              <div className="flex items-center justify-between gap-2 py-3">
-                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <div
+                                data-routine-exercise-day={day.id}
+                                data-routine-exercise-index={idx}
+                                onDragOver={(e) => {
+                                  if (dragState && dragState.dayId === day.id) {
+                                    e.preventDefault();
+                                    if (dragState.dragOverIndex !== idx) {
+                                      setDragState({ ...dragState, dragOverIndex: idx });
+                                    }
+                                  }
+                                }}
+                                onDrop={(e) => {
+                                  if (dragState && dragState.dayId === day.id) {
+                                    e.preventDefault();
+                                    if (dragState.draggedIndex !== idx) {
+                                      handleReorderTemplateExercises(
+                                        day.id!,
+                                        dayExercises,
+                                        dragState.draggedIndex,
+                                        idx
+                                      );
+                                    }
+                                    setDragState(null);
+                                  }
+                                }}
+                                className={`relative flex items-center justify-between gap-2 py-3 ${
+                                  isDraggingThis
+                                    ? 'opacity-40 scale-[0.99]'
+                                    : isDragOverThis
+                                    ? 'bg-red-950/20 outline outline-1 outline-red-500/70'
+                                    : ''
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
                                   <div className="flex h-9 w-9 items-center justify-center rounded-none bg-black/90 border border-zinc-800/90 shrink-0 overflow-hidden">
-                                    <CategoryIcon muscleGroup={ex?.muscle_group} className="w-6 h-6 object-contain opacity-90" />
+                                    <CategoryIcon
+                                      muscleGroup={ex?.muscle_group}
+                                      className="w-6 h-6 object-contain opacity-90"
+                                    />
                                   </div>
+
+                                  {/* Uchwyt 3 kropek (przeciąganie góra/dół + menu szybkiego przesuwania) */}
+                                  <div
+                                    className="relative shrink-0"
+                                    data-routine-quick-move-wrapper={`${day.id}-${idx}`}
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <div
+                                      role="button"
+                                      tabIndex={0}
+                                      draggable={canReorder}
+                                      onDragStart={() => {
+                                        if (!canReorder) return;
+                                        setActiveQuickMove(null);
+                                        setDragState({
+                                          dayId: day.id!,
+                                          draggedIndex: idx,
+                                          dragOverIndex: idx,
+                                        });
+                                      }}
+                                      onDragEnd={() => setDragState(null)}
+                                      onTouchStart={(e) => {
+                                        if (canReorder) {
+                                          handleExerciseTouchStart(e, day.id!, idx);
+                                        }
+                                      }}
+                                      onTouchMove={(e) => {
+                                        if (canReorder) {
+                                          handleExerciseTouchMove(e);
+                                        }
+                                      }}
+                                      onTouchEnd={() => {
+                                        if (canReorder) {
+                                          handleExerciseTouchEnd(day.id!, dayExercises);
+                                        }
+                                      }}
+                                      onTouchCancel={() => {
+                                        if (canReorder) {
+                                          handleExerciseTouchEnd(day.id!, dayExercises);
+                                        }
+                                      }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setActiveQuickMove((prev) =>
+                                          prev !== null && prev.dayId === day.id && prev.index === idx
+                                            ? null
+                                            : { dayId: day.id!, index: idx }
+                                        );
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          setActiveQuickMove((prev) =>
+                                            prev !== null && prev.dayId === day.id && prev.index === idx
+                                              ? null
+                                              : { dayId: day.id!, index: idx }
+                                          );
+                                        }
+                                      }}
+                                      className={`flex items-center justify-center h-8 w-5 rounded-none transition-colors select-none shrink-0 outline-none focus:outline-none ${
+                                        canReorder
+                                          ? 'cursor-grab active:cursor-grabbing'
+                                          : 'cursor-pointer'
+                                      } ${
+                                        isDraggingThis
+                                          ? 'text-red-400'
+                                          : 'text-zinc-500 hover:text-white'
+                                      }`}
+                                      style={canReorder ? { touchAction: 'none' } : undefined}
+                                      title={
+                                        canReorder
+                                          ? 'Opcje ćwiczenia / przytrzymaj i przeciągnij, aby zmienić kolejność'
+                                          : 'Opcje ćwiczenia'
+                                      }
+                                      aria-label="Opcje ćwiczenia"
+                                    >
+                                      <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
+                                        <circle cx="12" cy="5" r="2.2" />
+                                        <circle cx="12" cy="12" r="2.2" />
+                                        <circle cx="12" cy="19" r="2.2" />
+                                      </svg>
+                                    </div>
+
+                                    {isQuickMoveOpen && (
+                                      <div
+                                        data-routine-quick-move-menu="true"
+                                        onClick={(e) => e.stopPropagation()}
+                                        className={`absolute left-0 ${
+                                          openMenuUpwards ? 'bottom-8' : 'top-8'
+                                        } z-30 min-w-[165px] bg-gradient-to-b from-zinc-900 via-[#121215] to-zinc-950 border-2 border-zinc-700 p-1.5 shadow-2xl space-y-1 animate-in fade-in zoom-in-95 duration-100`}
+                                      >
+                                        {canReorder && (
+                                          <>
+                                            <div className="text-[9px] font-bold text-zinc-500 uppercase tracking-wider px-2 py-1 border-b border-zinc-800">
+                                              Przesuń ćwiczenie
+                                            </div>
+                                            {idx > 0 && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  handleReorderTemplateExercises(
+                                                    day.id!,
+                                                    dayExercises,
+                                                    idx,
+                                                    idx - 1
+                                                  );
+                                                  setActiveQuickMove(null);
+                                                }}
+                                                className="flex w-full items-center gap-2 px-2 py-1 text-left text-xs font-bold text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+                                              >
+                                                <span>↑</span>
+                                                <span>W górę</span>
+                                              </button>
+                                            )}
+                                            {idx < dayExercises.length - 1 && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  handleReorderTemplateExercises(
+                                                    day.id!,
+                                                    dayExercises,
+                                                    idx,
+                                                    idx + 1
+                                                  );
+                                                  setActiveQuickMove(null);
+                                                }}
+                                                className="flex w-full items-center gap-2 px-2 py-1 text-left text-xs font-bold text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+                                              >
+                                                <span>↓</span>
+                                                <span>W dół</span>
+                                              </button>
+                                            )}
+                                            {idx > 1 && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  handleReorderTemplateExercises(
+                                                    day.id!,
+                                                    dayExercises,
+                                                    idx,
+                                                    0
+                                                  );
+                                                  setActiveQuickMove(null);
+                                                }}
+                                                className="flex w-full items-center gap-2 px-2 py-1 text-left text-xs font-bold text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+                                              >
+                                                <span>⇈</span>
+                                                <span>Na samą górę</span>
+                                              </button>
+                                            )}
+                                            {idx < dayExercises.length - 2 && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  handleReorderTemplateExercises(
+                                                    day.id!,
+                                                    dayExercises,
+                                                    idx,
+                                                    dayExercises.length - 1
+                                                  );
+                                                  setActiveQuickMove(null);
+                                                }}
+                                                className="flex w-full items-center gap-2 px-2 py-1 text-left text-xs font-bold text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+                                              >
+                                                <span>⇊</span>
+                                                <span>Na sam dół</span>
+                                              </button>
+                                            )}
+                                            <div className="border-t border-zinc-800 my-1" />
+                                          </>
+                                        )}
+
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setActiveQuickMove(null);
+                                            removeExerciseFromRoutineDay(re.id!);
+                                          }}
+                                          className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs font-bold text-rose-400 hover:text-rose-300 hover:bg-red-950/50 transition-colors cursor-pointer"
+                                          title="Usuń ćwiczenie"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                                          <span>Usuń</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+
                                   <div className="min-w-0 flex-1">
                                     <span className="text-xs sm:text-sm font-bold text-white tracking-wide uppercase block break-words leading-snug">
                                       {ex?.name ?? 'Ćwiczenie'}
@@ -665,7 +1093,7 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
                                 </div>
 
                                 {/* Stepper liczby serii + usuń ćwiczenie */}
-                                <div className="flex items-center gap-2 shrink-0">
+                                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                                   <div className="flex items-center h-7 bg-black/80 rounded-none border border-zinc-800 px-1">
                                     <button
                                       type="button"
@@ -719,15 +1147,22 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
         )}
       </div>
 
+      {/* 2.5. CYKLE TRENINGOWE (NA SAMYM DOLE ZAKŁADKI PLAN) */}
+      <TrainingCyclesSection
+        cycles={trainingCycles}
+        openEndModalCycleId={openEndModalCycleId}
+        onClearOpenEndModalCycleId={() => setOpenEndModalCycleId(null)}
+      />
+
       {/* 3. MODAL PRZYPISANIA DO KALENDARZA */}
       {selectedCalendarDateISO && (
         <div
           onClick={() => setSelectedCalendarDateISO(null)}
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/90 animate-in fade-in duration-150 cursor-pointer"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/90 animate-in fade-in duration-150 cursor-pointer"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-md rounded-none border-2 border-zinc-700 bg-gradient-to-b from-zinc-900 via-[#121215] to-zinc-950 p-5 space-y-4 shadow-2xl cursor-default"
+            className="relative w-full max-w-md max-h-[82vh] overflow-y-auto rounded-none border-2 border-zinc-700 bg-gradient-to-b from-zinc-900 via-[#121215] to-zinc-950 p-5 space-y-4 shadow-2xl cursor-default"
           >
             <div className="flex items-center justify-between pb-3 border-b-2 border-zinc-800">
               <div>
@@ -746,6 +1181,52 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {/* Informacje o początkach i końcach cykli w tym dniu */}
+            {((cycleStartsByDate.get(selectedCalendarDateISO)?.length ?? 0) > 0 ||
+              (cycleEndsByDate.get(selectedCalendarDateISO)?.length ?? 0) > 0) && (
+              <div className="space-y-2">
+                {cycleStartsByDate.get(selectedCalendarDateISO)?.map((tc) => (
+                  <div
+                    key={`modal-start-${tc.id}`}
+                    className="p-2.5 bg-red-950/40 border border-red-700/80 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="h-2 w-2 bg-red-500 shrink-0" />
+                      <span className="text-red-300 font-bold uppercase truncate">
+                        Początek cyklu: {tc.name}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+
+                {cycleEndsByDate.get(selectedCalendarDateISO)?.map((tc) => (
+                  <div
+                    key={`modal-end-${tc.id}`}
+                    className="p-2.5 bg-emerald-950/40 border border-emerald-700/80 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="h-2 w-2 bg-emerald-500 shrink-0" />
+                      <span className="text-emerald-300 font-bold uppercase truncate">
+                        Koniec cyklu: {tc.name}
+                      </span>
+                    </div>
+                    {tc.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenEndModalCycleId(tc.id!);
+                          setSelectedCalendarDateISO(null);
+                        }}
+                        className="shrink-0 px-2 py-1 bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-500/70 text-emerald-200 text-[10px] font-bold uppercase tracking-wider cursor-pointer"
+                      >
+                        {tc.end_data ? 'Edytuj koniec' : 'Wpisz dane'}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {selectedDateRecord?.routine_day_name ? (
               <div className="rounded-none bg-black p-3.5 border border-zinc-800 space-y-2">
@@ -794,7 +1275,7 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
               </p>
             )}
 
-            {/* Przycisk przejścia do planowania cyklicznego */}
+            {/* Przycisk przejścia do planowania zestawu */}
             <button
               type="button"
               onClick={() => {
@@ -806,7 +1287,7 @@ export const PlanView: React.FC<PlanViewProps> = ({ onGoToActiveWorkout }) => {
               className="flex w-full items-center justify-center gap-2 py-2 px-3 rounded-none border border-red-800/80 bg-gradient-to-r from-red-950/70 to-black hover:from-red-900/80 hover:to-black text-red-300 hover:text-white text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
             >
               <Repeat className="h-3.5 w-3.5 text-red-500" />
-              <span>Zaplanuj cyklicznie od tej daty...</span>
+              <span>Zaplanuj od tej daty...</span>
             </button>
 
             {/* Lista zestawów do przypisania */}

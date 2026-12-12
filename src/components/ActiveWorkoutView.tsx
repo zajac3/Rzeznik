@@ -41,6 +41,7 @@ import {
   type PreviousWorkoutSummary,
   type LoggedSet,
   type ExerciseHistoricalPR,
+  type TrainingCycle,
 } from '../db/db';
 import {
   getTodayISO,
@@ -170,6 +171,22 @@ export const ActiveWorkoutView: React.FC = () => {
   }, []) ?? [];
 
   const workoutDaysMap = new Map(allWorkoutDays.map((d) => [d.date, d]));
+
+  const trainingCycles = useLiveQuery(async () => {
+    return await db.trainingCycles.toArray();
+  }, []) ?? [];
+
+  const cycleStartsByDate = new Map<string, TrainingCycle[]>();
+  const cycleEndsByDate = new Map<string, TrainingCycle[]>();
+  for (const tc of trainingCycles) {
+    const starts = cycleStartsByDate.get(tc.start_date) || [];
+    starts.push(tc);
+    cycleStartsByDate.set(tc.start_date, starts);
+
+    const ends = cycleEndsByDate.get(tc.end_date) || [];
+    ends.push(tc);
+    cycleEndsByDate.set(tc.end_date, ends);
+  }
 
   // Live Query szczegółów dnia dla zaznaczonej daty (CZYSTY READ-ONLY BEZ EFEKTÓW UBOCZNYCH)
   const dayData: FullDayDetails | null | undefined = useLiveQuery(
@@ -473,6 +490,10 @@ export const ActiveWorkoutView: React.FC = () => {
           {dateRange.map((item) => {
             const isSelected = selectedDate === item.dateISO;
             const hasWorkout = Boolean(workoutDaysMap.get(item.dateISO)?.routine_day_name);
+            const hasCycleStart = (cycleStartsByDate.get(item.dateISO)?.length ?? 0) > 0;
+            const hasCycleEnd = (cycleEndsByDate.get(item.dateISO)?.length ?? 0) > 0;
+
+            const hasBorder2 = isSelected || item.isToday;
 
             return (
               <button
@@ -480,7 +501,7 @@ export const ActiveWorkoutView: React.FC = () => {
                 data-today={item.isToday ? 'true' : undefined}
                 type="button"
                 onClick={() => setSelectedDate(item.dateISO)}
-                className={`relative flex flex-col items-center justify-center min-w-[52px] h-[66px] rounded-none transition-all shrink-0 cursor-pointer outline-none focus:outline-none select-none ${
+                className={`relative min-w-[52px] h-[66px] p-0 rounded-none transition-all shrink-0 cursor-pointer outline-none focus:outline-none select-none ${
                   isSelected
                     ? 'bg-gradient-to-b from-red-950 via-zinc-950 to-black text-white font-bold border-2 border-red-600 shadow-[0_0_12px_rgba(220,38,38,0.35)]'
                     : item.isToday
@@ -488,22 +509,40 @@ export const ActiveWorkoutView: React.FC = () => {
                     : 'bg-gradient-to-b from-zinc-900/60 to-black text-zinc-400 hover:text-white border border-zinc-800 hover:border-zinc-600'
                 }`}
               >
-                <span className="text-[11px] font-bold uppercase tracking-wider">
-                  {item.dayShort}
-                </span>
-                <span className="text-base font-bold mt-0.5">
-                  {item.dayNumber}
-                </span>
+                <div className="relative w-full h-full flex flex-col items-center justify-start pt-2.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider leading-none">
+                    {item.dayShort}
+                  </span>
+                  <span className="text-base font-bold mt-1.5 leading-none tabular-nums">
+                    {item.dayNumber}
+                  </span>
 
-                {/* Wskaźnik przypisanego treningu */}
-                <div className="mt-1 h-1.5 w-1.5 rounded-none">
-                  {hasWorkout && (
-                    <div
-                      className={`h-1.5 w-1.5 rounded-none ${
-                        isSelected ? 'bg-red-500' : 'bg-red-600'
-                      }`}
-                    />
-                  )}
+                  {/* Osobne wskaźniki: trening (czerwony), start cyklu (czerwony), koniec cyklu (zielony) */}
+                  <div
+                    className={`absolute left-0 right-0 flex items-center justify-center gap-1 h-1.5 ${
+                      hasBorder2 ? 'bottom-[6px]' : 'bottom-[7px]'
+                    }`}
+                  >
+                    {hasWorkout && (
+                      <span
+                        className={`block h-1.5 w-1.5 shrink-0 rounded-none ${
+                          isSelected ? 'bg-red-500' : 'bg-red-600'
+                        }`}
+                      />
+                    )}
+                    {hasCycleStart && (
+                      <span
+                        className="block h-1.5 w-1.5 shrink-0 rounded-none bg-red-500"
+                        title="Początek cyklu"
+                      />
+                    )}
+                    {hasCycleEnd && (
+                      <span
+                        className="block h-1.5 w-1.5 shrink-0 rounded-none bg-emerald-500"
+                        title="Koniec cyklu"
+                      />
+                    )}
+                  </div>
                 </div>
               </button>
             );
